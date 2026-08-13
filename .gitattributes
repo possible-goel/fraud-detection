@@ -1,0 +1,12 @@
+# Normalise to LF in the repository; Git still checks out CRLF on Windows.
+* text=auto
+
+# These run on Linux (CI and the Docker images) and break with CRLF.
+*.sh text eol=lf
+Dockerfile* text eol=lf
+
+# Keep PowerShell scripts CRLF for older Windows hosts.
+*.ps1 text eol=crlf
+
+*.png binary
+*.ipynb text eol=lf

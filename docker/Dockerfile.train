@@ -1,0 +1,35 @@
+# Training image: runs one training pipeline and logs it to MLflow, then exits.
+FROM python:3.11-slim
+
+# libgomp1 is required by XGBoost; curl and unzip by download_data.sh.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 \
+    curl \
+    unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Dependencies first so the layer is cached across source changes.
+# --no-install-project skips building this package, whose source is not copied yet.
+COPY pyproject.toml uv.lock ./
+RUN pip install --no-cache-dir uv \
+    && uv sync --frozen --no-dev --no-install-project
+
+COPY src/ ./src/
+COPY configs/ ./configs/
+COPY download_data.sh ./
+
+# Data and artifacts are bind-mounted at runtime, not baked into the image.
+RUN mkdir -p data/raw data/processed artifacts
+
+ENV MLFLOW_TRACKING_URI=http://mlflow:5000 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH"
+
+RUN useradd --create-home appuser && chown -R appuser:appuser /app
+USER appuser
+
+ENTRYPOINT ["python", "-m", "src.models.train"]
+CMD ["--config", "configs/train_config.yaml"]

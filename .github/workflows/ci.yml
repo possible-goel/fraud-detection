@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop, "feature/**"]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen --all-groups
+      - name: black
+        run: uv run black --check src/ api/ tests/
+      - name: flake8
+        run: uv run flake8 src/ api/ tests/
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen --all-groups
+      - name: pytest
+        run: uv run pytest --cov=src --cov=api --cov-report=xml --cov-report=term-missing
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage.xml
+          retention-days: 7
+
+  # The dataset is ~150 MB, so it is only downloaded for the jobs that need it.
+  train:
+    name: Quality gate + train + compare
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen
+
+      - name: Download dataset
+        run: chmod +x download_data.sh && ./download_data.sh
+
+      - name: Data quality gate
+        run: uv run python -m src.data.quality_gate --data data/raw/creditcard.csv
+
+      - name: Start MLflow
+        run: |
+          uv run mlflow server --host 127.0.0.1 --port 5000 \
+            --backend-store-uri sqlite:///mlruns/mlflow.db \
+            --default-artifact-root ./mlruns/artifacts &
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5000/health && break
+            sleep 2
+          done
+
+      - name: Train
+        env:
+          MLFLOW_TRACKING_URI: http://127.0.0.1:5000
+        run: |
+          uv run python -m src.models.train --config configs/train_config.yaml \
+            | tee training.log
+
+      - name: Compare against champion
+        env:
+          MLFLOW_TRACKING_URI: http://127.0.0.1:5000
+        run: |
+          RUN_ID=$(grep -oP 'MLflow run_id: \K\w+' training.log | tail -1)
+          echo "Candidate run: $RUN_ID"
+          uv run python -m src.models.compare \
+            --experiment fraud-detection-v1 \
+            --new-run-id "$RUN_ID" \
+            --metric pr_auc \
+            --tolerance 0.01
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: training-artifacts-${{ github.sha }}
+          path: |
+            training.log
+            artifacts/
+          retention-days: 30
+
+  build:
+    name: Build images
+    runs-on: ubuntu-latest
+    needs: [train]
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Training image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile.train
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/fraud-trainer:${{ github.sha }}
+            ghcr.io/${{ github.repository }}/fraud-trainer:latest
+          labels: |
+            git.hash=${{ github.sha }}
+            git.branch=${{ github.ref_name }}
+
+      - name: API image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile.api
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/fraud-api:${{ github.sha }}
+            ghcr.io/${{ github.repository }}/fraud-api:latest
+          labels: |
+            git.hash=${{ github.sha }}
+            git.branch=${{ github.ref_name }}

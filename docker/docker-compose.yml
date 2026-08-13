@@ -1,0 +1,87 @@
+# Local stack: MLflow tracking server, a one-shot training job and the API.
+#
+#   docker compose -f docker/docker-compose.yml up mlflow -d
+#   docker compose -f docker/docker-compose.yml run --rm training
+#   docker compose -f docker/docker-compose.yml --profile api up api -d
+
+networks:
+  fraud-net:
+    driver: bridge
+
+volumes:
+  mlflow-data:
+  mlflow-artifacts:
+
+services:
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.20.2
+    container_name: mlflow-server
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow/data
+      - mlflow-artifacts:/mlflow/artifacts
+    command: >
+      mlflow server
+        --host 0.0.0.0
+        --port 5000
+        --backend-store-uri sqlite:////mlflow/data/mlflow.db
+        --default-artifact-root /mlflow/artifacts
+    networks:
+      - fraud-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  # Short-lived: trains, logs the run to MLflow, exits.
+  # Start it with `docker compose run --rm training`, not `up`.
+  training:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.train
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    environment:
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ../data:/app/data
+      - ../configs:/app/configs:ro
+      - ../artifacts:/app/artifacts
+    networks:
+      - fraud-net
+    command: ["--config", "configs/train_config.yaml"]
+
+  # Opt-in so `docker compose up` does not start it before a model exists.
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    container_name: fraud-api
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - MODEL_NAME=fraud-detector-xgboost
+      - MODEL_STAGE=Production
+      # Leave unset to run the API without authentication.
+      - API_SECRET_KEY=${API_SECRET_KEY:-}
+    networks:
+      - fraud-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    profiles:
+      - api

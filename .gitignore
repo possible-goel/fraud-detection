@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Environments
+.venv
+.env
+
+# Tooling caches
+.pytest_cache
+.coverage
+coverage.xml
+
+# Data — raw banking data is never committed.
+# Anchored to the root so it does not swallow the src/data package.
+/data/
+
+# MLflow local tracking store
+/mlruns/
+
+# Runtime output
+/api/logs/
+/artifacts/drift_report.html
+/training.log
+
+.DS_Store

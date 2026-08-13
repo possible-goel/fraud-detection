@@ -1,0 +1,59 @@
+# Training configuration. Commit changes here so every MLflow run can be
+# traced back to the exact settings that produced it.
+
+model:
+  # logistic_regression | random_forest | xgboost
+  name: "xgboost"
+
+  # Only the keys the selected model understands are read; the rest are ignored.
+  hyperparams:
+    # xgboost
+    n_estimators: 300
+    max_depth: 6
+    learning_rate: 0.05
+    subsample: 0.8
+    colsample_bytree: 0.8
+
+    # random_forest
+    # n_estimators: 200
+    # max_depth: 15
+    # min_samples_leaf: 4
+
+    # logistic_regression
+    # C: 0.1
+    # max_iter: 1000
+    # solver: "lbfgs"
+
+data:
+  raw_path: "data/raw/creditcard.csv"
+  # Fractions of the whole dataset; the remainder is the training set.
+  test_size: 0.20
+  val_size: 0.10
+  random_seed: 42
+
+preprocessing:
+  # class_weight reweights the loss, smote and undersample resample the
+  # training split instead.
+  imbalance_strategy: "class_weight"
+
+threshold:
+  # f1 | recall_at_precision_90
+  optimization_strategy: "f1"
+
+mlflow:
+  tracking_uri: "http://localhost:5000"
+  experiment_name: "fraud-detection-v1"
+  tags:
+    dataset: "creditcard_uci_v1"
+    framework: "sklearn"
+
+artifacts:
+  output_dir: "artifacts"
+  save_shap: true
+  # SHAP is quadratic in the sample count, so cap it.
+  shap_max_samples: 1000
+
+promotion:
+  # A candidate replaces the champion unless it drops more than `tolerance`.
+  metric: "pr_auc"
+  tolerance: 0.01
